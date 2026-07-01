@@ -36,6 +36,10 @@ import function
 
 def main():
     args = cfg.parse_args()
+    
+    print("args.sam_ckpt =", args.sam_ckpt)
+    print("args.weights =", args.weights)
+    
     if args.dataset == 'refuge' or args.dataset == 'refuge2':
         args.data_path = '../dataset'
 
@@ -50,11 +54,16 @@ def main():
     checkpoint_file = os.path.join(args.weights)
     assert os.path.exists(checkpoint_file)
     loc = 'cuda:{}'.format(args.gpu_device)
-    checkpoint = torch.load(checkpoint_file, map_location=loc)
-    start_epoch = checkpoint['epoch']
-    best_tol = checkpoint['best_tol']
+    checkpoint = torch.load(checkpoint_file, map_location=loc)#
+#    start_epoch = checkpoint['epoch']
+#    best_tol = checkpoint['best_tol']
 
-    state_dict = checkpoint['state_dict']
+
+    start_epoch = checkpoint.get('epoch', 0)
+    best_tol = checkpoint.get('best_tol', 0)
+
+#    state_dict = checkpoint['state_dict']
+    state_dict = checkpoint.get('state_dict', checkpoint)
     if args.distributed != 'none':
         from collections import OrderedDict
         new_state_dict = OrderedDict()

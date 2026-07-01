@@ -58,8 +58,11 @@ global_step_best = 0
 epoch_loss_values = []
 metric_values = []
 
+#def train_sam(args, net: nn.Module, optimizer, train_loader,
+#          epoch, writer, schedulers=None, vis = 50):
 def train_sam(args, net: nn.Module, optimizer, train_loader,
-          epoch, writer, schedulers=None, vis = 50):
+                epoch, writer, schedulers =None, vis = 50,
+                curriculum = None, use_loss_scaling = False):
     hard = 0
     epoch_loss = 0
     ind = 0
@@ -74,6 +77,13 @@ def train_sam(args, net: nn.Module, optimizer, train_loader,
         lossfunc = DiceCELoss(sigmoid=True, squared_pred=True, reduction='mean')
     else:
         lossfunc = criterion_G
+        
+        
+        # Per-sample loss for DCL scoring (reduction='none' gives one value per sample)
+    lossfunc_per_sample = torch.nn.BCEWithLogitsLoss(
+        pos_weight=pos_weight, reduction='none') if curriculum is not None else None
+
+        
 
     with tqdm(total=len(train_loader), desc=f'Epoch {epoch}', unit='img') as pbar:
         for pack in train_loader:
@@ -195,6 +205,25 @@ def train_sam(args, net: nn.Module, optimizer, train_loader,
             pred = F.interpolate(pred,size=(args.out_size,args.out_size), mode="bilinear", align_corners=False)
 
             loss = lossfunc(pred, masks)
+            
+            if curriculum is not None:
+                with torch.no_grad():
+                    per_sample_loss = lossfunc_per_sample(pred, masks)
+                    
+                    per_sample_loss = per_sample_loss.mean(dim=[1, 2, 3])
+                    pred_sigmoid = torch.sigmoid(pred)
+                curriculum.collect(name, pred_sigmoid, per_sample_loss)
+            
+            if use_loss_scaling and curriculum is not None:
+                scale = torch.tensor(
+                    [curriculum.get_loss_weight(n) for n in name],
+                    dtype=torch.float32, device=loss.device
+                ).mean()
+                loss = loss * scale
+                
+                
+
+            pbar.set_postfix(**{'loss (batch)': loss.item()})
 
             pbar.set_postfix(**{'loss (batch)': loss.item()})
             epoch_loss += loss.item()
@@ -250,9 +279,11 @@ def validation_sam(args, val_loader, epoch, net: nn.Module, clean_dir=True):
             cur_bsz = imgsw.shape[0]
             # for k,v in pack['image_meta_dict'].items():
             #     print(k)
-            if 'pt' not in pack or args.thd:
+            if 'pt' not in pack or args.thd:            
+                print("USING generate_click_prompt")
                 imgsw, ptw, masksw = generate_click_prompt(imgsw, masksw)
             else:
+                print("USING dataset prompt")
                 ptw = pack['pt']
                 point_labels = pack['p_label']
             name = pack['image_meta_dict']['filename_or_obj']

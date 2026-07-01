@@ -1,0 +1,4 @@
+Baseline Med-SA — ISIC 2018
+Dice:  0.8883
+IoU:   0.8144
+Loss:  0.0072

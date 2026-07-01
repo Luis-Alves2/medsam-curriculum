@@ -1,4 +1,28 @@
-/checkpoint
-/logs
-/runs
-pipline.sh
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Model weights and checkpoints
+checkpoints/
+*.pth
+*.pt
+
+# Logs and training outputs (too large)
+logs/
+
+# Datasets and symlinks
+data/
+
+# Hard/easy sample inspection outputs
+hard_samples/
+hard_samples_isic/
+easy_samples/
+easy_samples_isic/
+
+# Misc
+error_log.txt
+mini_test.py
+results/.~lock*
+results/.~lock*

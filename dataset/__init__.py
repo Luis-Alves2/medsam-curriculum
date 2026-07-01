@@ -9,6 +9,8 @@ from .atlas import Atlas
 from .brat import Brat
 from .ddti import DDTI
 from .isic import ISIC2016
+from .isic2018 import ISIC2018
+from .isic2018 import ISIC2018
 from .kits import KITS
 from .lidc import LIDC
 from .lnq import LNQ
@@ -18,6 +20,10 @@ from .segrap import SegRap
 from .stare import STARE
 from .toothfairy import ToothFairy
 from .wbc import WBC
+from .kvasir import KvasirSEG
+
+from .cvc_clinicdb import CVCClinicDB
+from .busi import BUSI
 
 
 def get_dataloader(args):
@@ -51,6 +57,36 @@ def get_dataloader(args):
         nice_train_loader = DataLoader(isic_train_dataset, batch_size=args.b, shuffle=True, num_workers=8, pin_memory=True)
         nice_test_loader = DataLoader(isic_test_dataset, batch_size=args.b, shuffle=False, num_workers=8, pin_memory=True)
         '''end'''
+        
+    elif args.dataset == 'isic2018':
+        '''ISIC 2018 data'''
+        isic_train_dataset = ISIC2018(args, args.data_path, transform=transform_train, transform_msk=transform_train_seg, mode='Training')
+        isic_test_dataset  = ISIC2018(args, args.data_path, transform=transform_test,  transform_msk=transform_test_seg,  mode='Test')
+
+        nice_train_loader = DataLoader(isic_train_dataset, batch_size=args.b, shuffle=True,  num_workers=8, pin_memory=True)
+        nice_test_loader  = DataLoader(isic_test_dataset,  batch_size=args.b, shuffle=False, num_workers=8, pin_memory=True)
+        
+    elif args.dataset == 'kvasir':
+        '''Kvasir-SEG data'''
+        kvasir_train_dataset = KvasirSEG(args, args.data_path, transform=transform_train, transform_msk=transform_train_seg, mode='Training')
+        kvasir_test_dataset  = KvasirSEG(args, args.data_path, transform=transform_test,  transform_msk=transform_test_seg,  mode='Test')
+
+        nice_train_loader = DataLoader(kvasir_train_dataset, batch_size=args.b, shuffle=True,  num_workers=8, pin_memory=True)
+        nice_test_loader  = DataLoader(kvasir_test_dataset,  batch_size=args.b, shuffle=False, num_workers=8, pin_memory=True)
+        
+    elif args.dataset == 'cvc':
+        '''CVC-ClinicDB data'''
+        cvc_train_dataset = CVCClinicDB(args, args.data_path, transform=transform_train, transform_msk=transform_train_seg, mode='Training')
+        cvc_test_dataset  = CVCClinicDB(args, args.data_path, transform=transform_test,  transform_msk=transform_test_seg,  mode='Test')
+        nice_train_loader = DataLoader(cvc_train_dataset, batch_size=args.b, shuffle=True,  num_workers=8, pin_memory=True)
+        nice_test_loader  = DataLoader(cvc_test_dataset,  batch_size=args.b, shuffle=False, num_workers=8, pin_memory=True)
+
+    elif args.dataset == 'busi':
+        '''BUSI data'''
+        busi_train_dataset = BUSI(args, args.data_path, transform=transform_train, transform_msk=transform_train_seg, mode='Training')
+        busi_test_dataset  = BUSI(args, args.data_path, transform=transform_test,  transform_msk=transform_test_seg,  mode='Test')
+        nice_train_loader = DataLoader(busi_train_dataset, batch_size=args.b, shuffle=True,  num_workers=8, pin_memory=True)
+        nice_test_loader  = DataLoader(busi_test_dataset,  batch_size=args.b, shuffle=False, num_workers=8, pin_memory=True)
 
     elif args.dataset == 'decathlon':
         nice_train_loader, nice_test_loader, transform_train, transform_val, train_list, val_list = get_decath_loader(args)

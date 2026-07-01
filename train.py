@@ -24,16 +24,59 @@ from sklearn.metrics import accuracy_score, confusion_matrix, roc_auc_score
 from tensorboardX import SummaryWriter
 #from dataset import *
 from torch.autograd import Variable
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, random_split, WeightedRandomSampler
 from torch.utils.data.sampler import SubsetRandomSampler
 from tqdm import tqdm
 
 import cfg
 import function
+
+
+from curriculum import CurriculumManager
+
+
 from conf import settings
 #from models.discriminatorlayer import discriminator
 from dataset import *
 from utils import *
+
+
+DCL_NONE     = 'none'
+DCL_SAMPLING = 'sampling'
+DCL_LOSS     = 'loss'
+DCL_FULL     = 'full'
+
+def build_train_loader(dataset, args, sampler=None):
+    return DataLoader(
+        dataset,
+        batch_size=args.b,
+        shuffle=(sampler is None),
+        sampler=sampler,
+        num_workers=8,
+        pin_memory=True,
+    )
+
+def extract_train_filenames(train_loader):
+    dataset = train_loader.dataset
+    tmp_loader = DataLoader(dataset, batch_size=1, shuffle=False,
+                            num_workers=4, pin_memory=False)
+    filenames = []
+    for pack in tmp_loader:
+        fname = pack['image_meta_dict']['filename_or_obj']
+        filenames.append(fname[0] if isinstance(fname, (list, tuple)) else fname)
+    return filenames
+
+def is_dcl_active(dcl_mode):
+    return dcl_mode != DCL_NONE
+
+def uses_sampling(dcl_mode):
+    return dcl_mode in (DCL_SAMPLING, DCL_FULL)
+
+def uses_loss_scaling(dcl_mode):
+    return dcl_mode in (DCL_LOSS, DCL_FULL)
+
+
+
 
 def main():
 
@@ -41,6 +84,24 @@ def main():
 
     seed = args.seed
     set_seed(seed)
+    
+    dcl_parser = argparse.ArgumentParser(add_help=False)
+    dcl_parser.add_argument('--dcl_mode',          type=str,   default=DCL_NONE,
+                            choices=[DCL_NONE, DCL_SAMPLING, DCL_LOSS, DCL_FULL])
+    dcl_parser.add_argument('--warmup_epochs',     type=int,   default=10)
+    dcl_parser.add_argument('--score_update_freq', type=int,   default=5)
+    dcl_parser.add_argument('--lambda_var',        type=float, default=0.5)
+    dcl_parser.add_argument('--pred_window',       type=int,   default=3)
+    
+    dcl_parser.add_argument('--ema_alpha', type=float, default=1.0,
+                            help='EMA smoothing for difficulty scores (1.0=no smoothing, 0.3=heavy smoothing)')
+    
+    dcl_parser.add_argument('--early_stopping_patience', type=int, default=9999,
+                            help='Stop training if no improvement for this many epochs (default: disabled)')
+    
+    dcl_args, _ = dcl_parser.parse_known_args()
+    for k, v in vars(dcl_args).items():
+        setattr(args, k, v)
 
     GPUdevice = torch.device('cuda', args.gpu_device)
 
@@ -75,6 +136,30 @@ def main():
     logger.info(args)
 
     nice_train_loader, nice_test_loader = get_dataloader(args)
+    
+    train_dataset = nice_train_loader.dataset
+    
+    # Curriculum setup
+    curriculum = None
+    if is_dcl_active(args.dcl_mode):
+        logger.info(f'[DCL] Mode: {args.dcl_mode} | warmup={args.warmup_epochs} | '
+                    f'score_update_freq={args.score_update_freq} | '
+                    f'lambda_var={args.lambda_var} | pred_window={args.pred_window}')
+        logger.info('[DCL] Collecting training filenames...')
+        train_filenames = extract_train_filenames(nice_train_loader)
+        logger.info(f'[DCL] Found {len(train_filenames)} training samples.')
+#        curriculum = CurriculumManager(
+#            filenames=train_filenames,
+#            lambda_var=args.lambda_var,
+#            pred_window=args.pred_window,
+#        )
+        
+        curriculum = CurriculumManager(
+            filenames=train_filenames,
+            lambda_var=args.lambda_var,
+            pred_window=args.pred_window,
+            ema_alpha=args.ema_alpha,
+        )
 
     '''checkpoint path and tensorboard'''
     # iter_per_epoch = len(Glaucoma_training_loader)
@@ -92,10 +177,12 @@ def main():
         os.makedirs(checkpoint_path)
     checkpoint_path = os.path.join(checkpoint_path, '{net}-{epoch}-{type}.pth')
 
-    '''begain training'''
     best_acc = 0.0
     best_tol = 1e4
     best_dice = 0.0
+
+    dcl_activated = False
+    epochs_without_improvement = 0
 
     for epoch in range(settings.EPOCH):
 
@@ -107,12 +194,59 @@ def main():
                 tol, (eiou_cup, eiou_disc, edice_cup, edice_disc) = function.validation_sam(args, nice_test_loader, epoch, net, writer)
                 logger.info(f'Total score: {tol}, IOU_CUP: {eiou_cup}, IOU_DISC: {eiou_disc}, DICE_CUP: {edice_cup}, DICE_DISC: {edice_disc} || @ epoch {epoch}.')
 
+
+        # DCL activation after warmup
+#        if (is_dcl_active(args.dcl_mode)
+#                and not dcl_activated
+#                and epoch >= args.warmup_epochs):
+#            logger.info(f'[DCL] Warmup complete at epoch {epoch}. Initial rerank...')
+#            curriculum.rerank()
+#            if uses_sampling(args.dcl_mode):
+#                sampler = curriculum.get_sampler(train_dataset)
+#                nice_train_loader = build_train_loader(train_dataset, args, sampler=sampler)
+#                logger.info('[DCL] WeightedRandomSampler activated.')
+#            dcl_activated = True
+
+
+
         net.train()
         time_start = time.time()
-        loss = function.train_sam(args, net, optimizer, nice_train_loader, epoch, writer, vis = args.vis)
+#        loss = function.train_sam(args, net, optimizer, nice_train_loader, epoch, writer, vis = args.vis)
+        loss = function.train_sam(
+            args, net, optimizer, nice_train_loader, epoch, writer,
+            vis=args.vis,
+            curriculum=curriculum,
+            use_loss_scaling=uses_loss_scaling(args.dcl_mode),
+        )
         logger.info(f'Train loss: {loss} || @ epoch {epoch}.')
         time_end = time.time()
         print('time_for_training ', time_end - time_start)
+        
+         # Post-epoch curriculum update
+        if is_dcl_active(args.dcl_mode) and curriculum is not None:
+            curriculum.commit_epoch()
+            
+                        # DCL activation after warmup (fires after first post-warmup epoch is committed)
+            if (not dcl_activated and epoch >= args.warmup_epochs - 1):
+                logger.info(f'[DCL] Warmup complete at epoch {epoch}. Initial rerank...')
+                curriculum.rerank()
+                if uses_sampling(args.dcl_mode):
+                    sampler = curriculum.get_sampler(train_dataset)
+                    nice_train_loader = build_train_loader(train_dataset, args, sampler=sampler)
+                    logger.info('[DCL] WeightedRandomSampler activated.')
+                dcl_activated = True
+            
+            
+            if (dcl_activated
+                    and epoch > args.warmup_epochs
+                    and (epoch - args.warmup_epochs) % args.score_update_freq == 0):
+                curriculum.rerank()
+                logger.info(f'[DCL] Score summary @ epoch {epoch}: '
+                            f'{curriculum.get_score_summary()}')
+                if uses_sampling(args.dcl_mode):
+                    sampler = curriculum.get_sampler(train_dataset)
+                    nice_train_loader = build_train_loader(train_dataset, args, sampler=sampler)
+                    logger.info('[DCL] Sampler rebuilt with updated scores.')
 
         net.eval()
         if epoch and epoch % args.val_freq == 0 or epoch == settings.EPOCH-1:
@@ -128,20 +262,120 @@ def main():
             else:
                 sd = net.state_dict()
 
+
+
+            ckpt_payload = {
+                'epoch':       epoch + 1,
+                'model':       args.net,
+                'state_dict':  sd,
+                'optimizer':   optimizer.state_dict(),
+                'best_tol':    best_dice,
+                'path_helper': args.path_helper,
+            }
+            
+            if curriculum is not None:
+                #ckpt_payload['curriculum'] = curriculum.state_dict()
+
+                cur_state = curriculum.state_dict()
+                cur_state.pop('pred_history', None)
+                ckpt_payload['curriculum'] = cur_state
+
+#                save_checkpoint({
+#                'epoch': epoch + 1,
+#                'model': args.net,
+#                'state_dict': sd,
+#                'optimizer': optimizer.state_dict(),
+#                'best_tol': best_dice,
+#                'path_helper': args.path_helper,
+#            }, is_best, args.path_helper['ckpt_path'], filename="best_dice_checkpoint.pth")
+        
+            save_checkpoint(
+                ckpt_payload,
+                False,
+                args.path_helper['ckpt_path'],
+                filename="latest_checkpoint.pth",
+            )
+
+
+
             if edice > best_dice:
+                best_dice = edice
                 best_tol = tol
                 is_best = True
+                
+                ckpt_payload['best_tol'] = best_dice
+                
+#                ckpt_payload = {
+#                    'epoch':       epoch + 1,
+#                    'model':       args.net,
+#                    'state_dict':  sd,
+#                    'optimizer':   optimizer.state_dict(),
+#                    'best_tol':    best_dice,
+#                    'path_helper': args.path_helper,
+#                }
+                
+#                if curriculum is not None:
+#                    #ckpt_payload['curriculum'] = curriculum.state_dict()#
 
-                save_checkpoint({
-                'epoch': epoch + 1,
-                'model': args.net,
-                'state_dict': sd,
-                'optimizer': optimizer.state_dict(),
-                'best_tol': best_dice,
-                'path_helper': args.path_helper,
-            }, is_best, args.path_helper['ckpt_path'], filename="best_dice_checkpoint.pth")
+#                    cur_state = curriculum.state_dict()
+#                    cur_state.pop('pred_history', None)
+#                    ckpt_payload['curriculum'] = cur_state
+
+#                save_checkpoint({
+#                'epoch': epoch + 1,
+#                'model': args.net,
+#                'state_dict': sd,
+#                'optimizer': optimizer.state_dict(),
+#                'best_tol': best_dice,
+#                'path_helper': args.path_helper,
+#            }, is_best, args.path_helper['ckpt_path'], filename="best_dice_checkpoint.pth")
+            
+                save_checkpoint(
+                    ckpt_payload, is_best,
+                    args.path_helper['ckpt_path'],
+                    filename="best_dice_checkpoint.pth",
+                )
+                
+                epochs_without_improvement = 0
             else:
                 is_best = False
+                epochs_without_improvement += 1
+
+            if epochs_without_improvement >= args.early_stopping_patience:
+                logger.info(f'[Early Stopping] No improvement for {epochs_without_improvement} epochs. Stopping.')
+                break
+                
+                
+#                ckpt_payload = {
+#                    'epoch':       epoch + 1,
+#                    'model':       args.net,
+#                    'state_dict':  sd,
+#                    'optimizer':   optimizer.state_dict(),
+#                    'best_tol':    best_dice,
+#                    'path_helper': args.path_helper,
+#                }
+                
+#                if curriculum is not None:
+#                    #ckpt_payload['curriculum'] = curriculum.state_dict()##
+#
+#                    cur_state = curriculum.state_dict()
+#                    cur_state.pop('pred_history', None)
+#                    ckpt_payload['curriculum'] = cur_state
+
+#                save_checkpoint({
+#                'epoch': epoch + 1,
+#                'model': args.net,
+#                'state_dict': sd,
+#                'optimizer': optimizer.state_dict(),
+#                'best_tol': best_dice,
+#                'path_helper': args.path_helper,
+#            }, is_best, args.path_helper['ckpt_path'], filename="best_dice_checkpoint.pth")
+            
+#                save_checkpoint(
+#                    ckpt_payload, is_best,
+#                    args.path_helper['ckpt_path'],
+#                    filename="best_dice_checkpoint.pth",
+#                )
 
     writer.close()
 

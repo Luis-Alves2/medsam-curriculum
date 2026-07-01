@@ -1,0 +1,12 @@
+dataset,method,global_dice,global_iou,hard_dice,hard_iou
+isic2018,SAM Zero-Shot (proxy),0.4699,0.3849,N/A,N/A
+kvasir,SAM Zero-Shot (proxy),0.2749,0.2011,N/A,N/A
+isic2018,Baseline,0.8606,0.7799,0.6694,0.5363
+isic2018,DCL Loss,0.867,0.7896,0.6821,0.5536
+isic2018,DCL Sampling,0.8694,0.79,0.7022,0.5718
+isic2018,DCL Full,0.866,0.7869,0.687,0.5575
+kvasir,Baseline,0.8079,0.7298,0.4605,0.335
+kvasir,DCL Loss,0.7964,0.7094,0.4661,0.3348
+kvasir,DCL Sampling,0.778,0.6966,0.3917,0.276
+kvasir,DCL Full,0.7459,0.6657,0.2921,0.1962
+isic2018,DCL Sampling + EMA,0.8646,0.7845,0.6866,0.5574

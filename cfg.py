@@ -53,7 +53,10 @@ def parse_args():
     help='The path of segmentation data')
     # '../dataset/RIGA/DiscRegion'
     # '../dataset/ISIC'
-    opt = parser.parse_args()
+    #opt = parser.parse_args()
+
+    opt, _ = parser.parse_known_args()
+    return opt
 
     return opt
 
